@@ -123,6 +123,7 @@ public class VoidNightbane_LW
             "Prepare the assigned enhancement loadout.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

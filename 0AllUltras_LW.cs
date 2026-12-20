@@ -78,6 +78,12 @@ public class AllUltras_LW
         LoneWolf.player2,
         LoneWolf.player3,
         LoneWolf.player4,
+        new Option<bool>(
+            "AutoComposition",
+            "Automatic Composition",
+            "Automatically assign the best supported class composition for each Ultra, overriding each manual Army Composition setting.",
+            false
+        ),
         new Option<int>(
             "PrivateRoomNumber",
             "Private Room Number",
@@ -102,6 +108,7 @@ public class AllUltras_LW
             "Skip an Ultra when all four accounts completed its quest.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public List<IOption> Daily_Ultras = new()
@@ -160,6 +167,7 @@ public class AllUltras_LW
             "Default: LR / SC / AP / LOO\nStable: KE / SC / AP / LOO\nReliable: VDK / SC / AP / LOO\nFast: AI / AP / LR / LOO\nPay2Win: Guardian / AP / LR / LOO\nTest: LR / SC / AP / LOO\nAbyssal: Kathool Adept / SC / AP / LOO",
             UltraTyndarius_LW.ArmyComposition.Default
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public List<IOption> Weekly_Ultras = new()
@@ -254,6 +262,7 @@ public class AllUltras_LW
             "Keep everyone in the safe zone and skip Equalize movement.",
             false
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)
@@ -481,7 +490,7 @@ public class AllUltras_LW
             string signal = GetCompletionSignal(ultraBit);
             for (int playerNumber = 1; playerNumber <= 4; playerNumber++)
             {
-                if (!LoneWolf.HasArmySignal(signal, playerNumber))
+                if (!LoneWolf.HasArmyAccountSignal(signal, playerNumber))
                     continue;
 
                 partyRequiredMask |= ultraBit;

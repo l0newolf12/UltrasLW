@@ -88,6 +88,7 @@ public class GreatbladeOfTheEntwinedEclipse_LW
             "Prepare and use the assigned potion loadouts.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public List<IOption> Temple_Shrine = new()
@@ -122,6 +123,7 @@ public class GreatbladeOfTheEntwinedEclipse_LW
             "Farm 155 of every raw material on all four accounts without merging the Greatblade.",
             false
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

@@ -204,12 +204,17 @@ public class CoreLoneWolf
     private int packetDetectionCount;
     private int bypassedUltraQuestID;
 
+    // Keep configured account order stable for the Army sync protocol and its physical leader.
+    // Combat roles map onto these accounts independently after Auto Composition completes.
     private string[] armyPlayers = Array.Empty<string>();
     private string armyUsername = string.Empty;
     private string armySyncPath = string.Empty;
     private string armyLaunchToken = string.Empty;
     private string armySessionId = string.Empty;
     private int armyPlayerIndex = -1;
+    // Maps combat role index (Player 1-7) to the original configured account index.
+    private int[] armyRoleToAccountIndices = Array.Empty<int>();
+    private int armyRolePreviewIndex = -1;
     private long nextArmyStepId = 1;
     private long lastArmyStepId;
     private bool armyInitialized;
@@ -6058,6 +6063,8 @@ public class CoreLoneWolf
         armyPlayers = players;
         armyUsername = username;
         armyPlayerIndex = playerIndex;
+        armyRoleToAccountIndices = Enumerable.Range(0, playerCount).ToArray();
+        armyRolePreviewIndex = -1;
         armyLaunchToken = Guid.NewGuid().ToString("N");
         armySessionId = armyPlayerIndex == 0 ? Guid.NewGuid().ToString("N") : string.Empty;
         armySyncPath = Path.Combine(ClientFileSources.SkuaOptionsDIR, syncFileName);
@@ -6153,10 +6160,10 @@ public class CoreLoneWolf
             List<string> playersMissingDamageBoost = new();
             for (int playerNumber = 1; playerNumber <= armyPlayers.Length; playerNumber++)
             {
-                if (HasArmySignal("ULTRA_LEVEL_INVALID", playerNumber))
+                if (HasArmyAccountSignal("ULTRA_LEVEL_INVALID", playerNumber))
                     playersBelowLevel.Add($"Player {playerNumber}");
 
-                if (HasArmySignal("ULTRA_WEAPON_INVALID", playerNumber))
+                if (HasArmyAccountSignal("ULTRA_WEAPON_INVALID", playerNumber))
                     playersMissingDamageBoost.Add($"Player {playerNumber}");
             }
 
@@ -6313,7 +6320,7 @@ public class CoreLoneWolf
         if (!CanContinueArmySync(lines))
             return false;
 
-        string expectedSender = armyPlayers[senderPlayerNumber - 1];
+        string expectedSender = armyPlayers[armyRoleToAccountIndices[senderPlayerNumber - 1]];
         foreach (string line in lines)
         {
             string[] parts = line.Split('|');
@@ -6507,7 +6514,7 @@ public class CoreLoneWolf
         if (!CanContinueArmySync(lines))
             return 0;
 
-        string expectedSender = armyPlayers[senderPlayerNumber - 1];
+        string expectedSender = armyPlayers[armyRoleToAccountIndices[senderPlayerNumber - 1]];
         for (int index = lines.Length - 1; index >= 0; index--)
         {
             string[] parts = lines[index].Split('|');
@@ -6532,11 +6539,349 @@ public class CoreLoneWolf
         return 0;
     }
 
+    /// <summary>
+    /// Checks whether the current account occupies a combat role after any automatic reassignment.
+    /// </summary>
     public bool IsArmyPlayer(int playerNumber) =>
         armyInitialized
         && playerNumber >= 1
-        && playerNumber <= armyPlayers.Length
-        && armyPlayerIndex == playerNumber - 1;
+        && playerNumber <= armyRoleToAccountIndices.Length
+        && GetCurrentArmyRoleIndex() == playerNumber - 1;
+
+    /// <summary>
+    /// Checks the current account's original configured roster position, independent of combat role.
+    /// Use this for synchronization ownership and coordinator-only actions.
+    /// </summary>
+    public bool IsArmyAccount(int accountNumber) =>
+        armyInitialized
+        && accountNumber >= 1
+        && accountNumber <= armyPlayers.Length
+        && armyPlayerIndex == accountNumber - 1;
+
+    public string GetArmyPlayerName(int roleNumber) =>
+        armyInitialized
+        && roleNumber >= 1
+        && roleNumber <= armyRoleToAccountIndices.Length
+            ? armyPlayers[armyRoleToAccountIndices[roleNumber - 1]]
+            : string.Empty;
+
+    public IDisposable PreviewArmyPlayer(int roleNumber)
+    {
+        if (
+            !armyInitialized
+            || roleNumber < 1
+            || roleNumber > armyRoleToAccountIndices.Length
+        )
+            throw new ArgumentOutOfRangeException(nameof(roleNumber));
+
+        int previousRoleIndex = armyRolePreviewIndex;
+        armyRolePreviewIndex = roleNumber - 1;
+        return new ArmyRolePreviewScope(this, previousRoleIndex);
+    }
+
+    /// <summary>
+    /// Selects the first supported existing composition and assigns distinct configured accounts to its roles.
+    /// Account discovery uses each character's current class, inventory, and loaded bank.
+    /// </summary>
+    public bool TryAutoComposeArmy(
+        IReadOnlyList<string> compositionNames,
+        IReadOnlyList<ClassPreset[]> compositions,
+        out int selectedCompositionIndex
+    )
+    {
+        selectedCompositionIndex = -1;
+        if (!RequireArmySession())
+            return false;
+
+        int playerCount = armyPlayers.Length;
+        if (
+            playerCount < 2
+            || compositions.Count == 0
+            || compositions.Count != compositionNames.Count
+            || compositions.Any(composition => composition == null || composition.Length != playerCount)
+        )
+            return ArmyInitializationFailure("Automatic Composition received an invalid composition list.");
+
+        if (!Bot.Bank.Loaded)
+        {
+            if (Bot.Flash.GetGameObject("ui.mcPopup.currentLabel") != "\\"Bank\\"")
+                Bot.Bank.Open();
+
+            Bot.Bank.Load(waitForLoad: false);
+            Bot.Wait.ForBankLoad(20);
+        }
+
+        List<ClassPreset> uniquePresets = new();
+        List<string[]> presetSignals = new();
+        Dictionary<string, int> presetIndexes = new(StringComparer.Ordinal);
+
+        foreach (ClassPreset[] composition in compositions)
+        {
+            foreach (ClassPreset preset in composition)
+            {
+                if (preset == null || string.IsNullOrWhiteSpace(preset.ClassName))
+                    return ArmyInitializationFailure("Automatic Composition contains an invalid class preset.");
+
+                string presetKey = GetAutoClassSignal(preset.ClassName);
+                if (presetIndexes.ContainsKey(presetKey))
+                    continue;
+
+                string[] signals = new[] { preset.ClassName }
+                    .Concat(preset.AlternateClassNames ?? Array.Empty<string>())
+                    .Select(GetAutoClassSignal)
+                    .Where(signal => !string.IsNullOrEmpty(signal))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+
+                presetIndexes.Add(presetKey, uniquePresets.Count);
+                uniquePresets.Add(preset);
+                presetSignals.Add(signals);
+            }
+        }
+
+        HashSet<string> availableSignals = new(StringComparer.Ordinal);
+        foreach (ClassPreset preset in uniquePresets)
+        {
+            foreach (string className in new[] { preset.ClassName }.Concat(preset.AlternateClassNames ?? Array.Empty<string>()))
+            {
+                if (HasAutoClass(className))
+                    availableSignals.Add(GetAutoClassSignal(className));
+            }
+        }
+
+        foreach (string signal in availableSignals)
+        {
+            if (!SendArmySignal(signal))
+                return false;
+        }
+
+        if (!SyncArmy("AUTO_CLASSES_READY"))
+            return false;
+
+        bool[,] accountClassAvailability = new bool[playerCount, uniquePresets.Count];
+        for (int accountIndex = 0; accountIndex < playerCount; accountIndex++)
+        {
+            List<string> accountClasses = new();
+            for (int classIndex = 0; classIndex < uniquePresets.Count; classIndex++)
+            {
+                bool available = presetSignals[classIndex].Any(signal =>
+                    HasArmySignal(signal, accountIndex + 1)
+                );
+                accountClassAvailability[accountIndex, classIndex] = available;
+                if (available)
+                    accountClasses.Add(uniquePresets[classIndex].ClassName);
+            }
+
+            Core.Logger(
+                $"{armyPlayers[accountIndex]}: {(accountClasses.Count == 0 ? "no supported classes found" : string.Join(", ", accountClasses))}.",
+                "Auto Composition"
+            );
+        }
+
+        int[]? selectedAssignment = null;
+        for (int compositionIndex = 0; compositionIndex < compositions.Count; compositionIndex++)
+        {
+            int[] requiredClassIndexes = new int[playerCount];
+            for (int roleIndex = 0; roleIndex < playerCount; roleIndex++)
+            {
+                string presetKey = GetAutoClassSignal(compositions[compositionIndex][roleIndex].ClassName);
+                requiredClassIndexes[roleIndex] = presetIndexes[presetKey];
+            }
+
+            if (
+                TryFindAutoCompositionAssignment(
+                    requiredClassIndexes,
+                    accountClassAvailability,
+                    out int[] assignment
+                )
+            )
+            {
+                selectedCompositionIndex = compositionIndex;
+                selectedAssignment = assignment;
+                break;
+            }
+        }
+
+        if (selectedAssignment == null)
+        {
+            Core.Logger(
+                "No supported Ultra composition can be filled by the configured accounts. Check their class ownership and bank contents.",
+                "Auto Composition",
+                messageBox: true,
+                stopBot: true
+            );
+            return false;
+        }
+
+        armyRoleToAccountIndices = selectedAssignment;
+        if (IsArmyAccount(1))
+        {
+            Core.Logger(
+                $"Selected {compositionNames[selectedCompositionIndex]} composition.",
+                "Auto Composition"
+            );
+
+            for (int roleIndex = 0; roleIndex < playerCount; roleIndex++)
+            {
+                ClassPreset preset = compositions[selectedCompositionIndex][roleIndex];
+                Core.Logger(
+                    $"Player {roleIndex + 1}: {GetArmyPlayerName(roleIndex + 1)} -> {preset.ClassName}.",
+                    "Auto Composition"
+                );
+            }
+        }
+
+        return SyncArmy("AUTO_COMPOSITION_READY");
+    }
+
+    private int GetCurrentArmyRoleIndex()
+    {
+        if (armyRolePreviewIndex >= 0)
+            return armyRolePreviewIndex;
+
+        return Array.IndexOf(armyRoleToAccountIndices, armyPlayerIndex);
+    }
+
+    private bool HasAutoClass(string className) =>
+        string.Equals(
+            Bot.Player.CurrentClass?.Name,
+            className,
+            StringComparison.OrdinalIgnoreCase
+        )
+        || Bot.Inventory.Contains(className)
+        || Bot.Bank.Contains(className);
+
+    private static string GetAutoClassSignal(string className)
+    {
+        StringBuilder token = new();
+        foreach (char character in className.ToUpperInvariant())
+        {
+            if (character is >= 'A' and <= 'Z' || character is >= '0' and <= '9')
+                token.Append(character);
+            else if (token.Length > 0 && token[token.Length - 1] != '_')
+                token.Append('_');
+        }
+
+        string normalized = token.ToString().Trim('_');
+        return normalized.Length == 0 ? string.Empty : $"AUTO_CLASS_{normalized}";
+    }
+
+    private static bool TryFindAutoCompositionAssignment(
+        int[] requiredClassIndexes,
+        bool[,] accountClassAvailability,
+        out int[] assignment
+    )
+    {
+        int playerCount = requiredClassIndexes.Length;
+        int[] currentAssignment = new int[playerCount];
+        bool[] assignedAccounts = new bool[playerCount];
+        int[]? bestAssignment = null;
+        int bestMovementCount = int.MaxValue;
+
+        void Search(int roleIndex, int movementCount)
+        {
+            if (roleIndex == playerCount)
+            {
+                if (movementCount < bestMovementCount)
+                {
+                    bestMovementCount = movementCount;
+                    bestAssignment = currentAssignment.ToArray();
+                }
+                return;
+            }
+
+            for (int accountIndex = 0; accountIndex < playerCount; accountIndex++)
+            {
+                if (
+                    assignedAccounts[accountIndex]
+                    || !accountClassAvailability[accountIndex, requiredClassIndexes[roleIndex]]
+                )
+                    continue;
+
+                assignedAccounts[accountIndex] = true;
+                currentAssignment[roleIndex] = accountIndex;
+                Search(
+                    roleIndex + 1,
+                    movementCount + (accountIndex == roleIndex ? 0 : 1)
+                );
+                assignedAccounts[accountIndex] = false;
+            }
+        }
+
+        Search(0, 0);
+        assignment = bestAssignment ?? Array.Empty<int>();
+        return bestAssignment != null;
+    }
+
+    private sealed class ArmyRolePreviewScope : IDisposable
+    {
+        private CoreLoneWolf? owner;
+        private readonly int previousRoleIndex;
+
+        public ArmyRolePreviewScope(CoreLoneWolf owner, int previousRoleIndex)
+        {
+            this.owner = owner;
+            this.previousRoleIndex = previousRoleIndex;
+        }
+
+        public void Dispose()
+        {
+            if (owner == null)
+                return;
+
+            owner.armyRolePreviewIndex = previousRoleIndex;
+            owner = null;
+        }
+    }
+
+    public bool HasArmyAccountSignal(string signal, int senderAccountNumber)
+    {
+        if (!RequireArmySession())
+            return false;
+
+        if (senderAccountNumber < 1 || senderAccountNumber > armyPlayers.Length)
+        {
+            Core.Logger("Army signal sender account number is invalid.", "CoreLoneWolf");
+            return false;
+        }
+
+        return HasArmySignalForUsername(signal, armyPlayers[senderAccountNumber - 1]);
+    }
+
+    private bool HasArmySignalForUsername(string signal, string expectedSender)
+    {
+        string signalName = NormalizeArmyRecordName(signal);
+        if (string.IsNullOrEmpty(signalName))
+        {
+            Core.Logger("Army signal name is invalid.", "CoreLoneWolf");
+            return false;
+        }
+
+        string[] lines = ReadArmyLines();
+        if (!CanContinueArmySync(lines))
+            return false;
+
+        foreach (string line in lines)
+        {
+            string[] parts = line.Split('|');
+            if (
+                parts.Length == 5
+                && parts[0] == "SIGNAL"
+                && parts[1] == ArmyProtocolVersion
+                && string.Equals(parts[2], armySessionId, StringComparison.Ordinal)
+                && IsArmyRecordName(parts[3])
+                && string.Equals(parts[3], signalName, StringComparison.Ordinal)
+                && string.Equals(
+                    NormalizeArmyUsername(parts[4]),
+                    expectedSender,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+                return true;
+        }
+
+        return false;
+    }
 
     public bool StopArmySync(string reason = "")
     {
@@ -7142,6 +7487,8 @@ public class CoreLoneWolf
         armyLaunchToken = string.Empty;
         armySessionId = string.Empty;
         armyPlayerIndex = -1;
+        armyRoleToAccountIndices = Array.Empty<int>();
+        armyRolePreviewIndex = -1;
         nextArmyStepId = 1;
         lastArmyStepId = 0;
         armyInitialized = false;

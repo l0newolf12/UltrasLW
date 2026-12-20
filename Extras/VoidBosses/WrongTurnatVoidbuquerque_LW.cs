@@ -101,6 +101,7 @@ public class WrongTurnatVoidbuquerque_LW
                 + "Blood Gem of the Archfiend: 7",
             DailyReward.TaintedGem
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public List<IOption> Void_Bosses = new()
@@ -129,6 +130,7 @@ public class WrongTurnatVoidbuquerque_LW
                 + "Stable: KE / SC / AP / LOO / VDK / Bard / AF",
             VoidNightbane_LW.ArmyComposition.Default
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

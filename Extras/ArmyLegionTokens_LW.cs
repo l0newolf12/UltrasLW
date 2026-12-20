@@ -104,6 +104,7 @@ public class ArmyLegionTokens_LW
             "EnableAntiLag", "Enable AntiLag",
             "Temporarily enable AntiLag and disable visual effects while the script runs.", true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

@@ -144,6 +144,7 @@ public class CLWSkillsTest
             "Number of seconds to run the selected skill engine.",
             60
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

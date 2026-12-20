@@ -134,6 +134,7 @@ public class VictorMatsuriMaskado_LW
             "Fight Masakado after all four accounts finish the storyline.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

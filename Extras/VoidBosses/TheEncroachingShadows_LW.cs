@@ -69,6 +69,7 @@ public class TheEncroachingShadows_LW
             "Prepare and use the assigned potion loadouts.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public List<IOption> Void_Bosses = new()
@@ -81,6 +82,7 @@ public class TheEncroachingShadows_LW
                 + "Stable: KE / SC / AP / LOO / VDK / Bard",
             VoidFlibbitiestgibbet_LW.ArmyComposition.Default
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)

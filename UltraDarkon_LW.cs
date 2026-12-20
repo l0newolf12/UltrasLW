@@ -72,6 +72,7 @@ public class UltraDarkon_LW
 
     private string playerAlias = string.Empty;
     private ArmyComposition armyComposition;
+    private bool autoComposition;
     private bool masterMode;
     private UltraRunResult runResult = UltraRunResult.Failed;
     private bool isTaunter;
@@ -91,6 +92,12 @@ public class UltraDarkon_LW
             "Default: LR / SC / AP / LOO\nStable: KE / SC / AP / LOO\nReliable: VDK / SC / AP / LOO\nOptimized: LC / SC / AP / LOO\nPay2Win: Guardian / SC / AP / LOO\nTest: Lich / SoF / LR / LOO\nTest2: PhCM / SoF / LR / LOO\nTest3: AI / SoF / LR / LOO",
             ArmyComposition.Default
         ),
+        new Option<bool>(
+            "AutoComposition",
+            "Automatic Composition",
+            "Automatically select a supported composition and assign available classes across the configured accounts. Overrides the manual Army Composition selection.",
+            false
+        ),
         new Option<int>(
             "PrivateRoomNumber",
             "Private Room Number",
@@ -109,6 +116,7 @@ public class UltraDarkon_LW
             "Prepare the assigned enhancement loadout.",
             true
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)
@@ -156,6 +164,9 @@ public class UltraDarkon_LW
             return;
 
         if (!LoneWolf.StartArmySync(SyncFileName, 4, masterMode ? "Setup" : null))
+            return;
+
+        if (autoComposition && !TryAutoSelectComposition())
             return;
 
         if (
@@ -243,6 +254,7 @@ public class UltraDarkon_LW
             "UltraDarkonComposition",
             "ArmyComposition"
         );
+        autoComposition = GetSetupOption<bool>("AutoComposition");
         privateRoomNumber = GetSetupOption<int>("PrivateRoomNumber");
         return LoneWolf.ValidatePrivateRoomNumber(privateRoomNumber);
     }
@@ -973,7 +985,7 @@ public class UltraDarkon_LW
     {
         if (masterMode)
         {
-            if (LoneWolf.IsArmyPlayer(1))
+            if (LoneWolf.IsArmyAccount(1))
                 LoneWolf.StopArmySync("ATTEMPTS_EXHAUSTED");
             else
                 LoneWolf.SyncArmy("STOP_CHECK");
@@ -985,7 +997,7 @@ public class UltraDarkon_LW
             return;
         }
 
-        if (LoneWolf.IsArmyPlayer(1))
+        if (LoneWolf.IsArmyAccount(1))
             LoneWolf.StopArmySync("ATTEMPTS_EXHAUSTED");
         else
             LoneWolf.SyncArmy("STOP_CHECK");
@@ -1050,6 +1062,53 @@ public class UltraDarkon_LW
         return UsesPlayerOneAndTwoTaunters()
             ? LoneWolf.IsArmyPlayer(1)
             : LoneWolf.IsArmyPlayer(2);
+    }
+
+    private bool TryAutoSelectComposition()
+    {
+        ArmyComposition[] compositionOrder = new[]
+        {
+            ArmyComposition.Default,
+            ArmyComposition.Stable,
+            ArmyComposition.Reliable,
+            ArmyComposition.Optimized,
+            ArmyComposition.Pay2Win,
+            ArmyComposition.Test,
+            ArmyComposition.Test2,
+            ArmyComposition.Test3,
+        };
+        string[] compositionNames = compositionOrder.Select(composition => composition.ToString()).ToArray();
+        ClassPreset[][] compositions = new ClassPreset[compositionOrder.Length][];
+
+        for (int index = 0; index < compositionOrder.Length; index++)
+            compositions[index] = GetClassPresetsForComposition(compositionOrder[index]);
+
+        if (!LoneWolf.TryAutoComposeArmy(compositionNames, compositions, out int selectedCompositionIndex))
+            return false;
+
+        armyComposition = compositionOrder[selectedCompositionIndex];
+        return true;
+    }
+
+    private ClassPreset[] GetClassPresetsForComposition(ArmyComposition composition)
+    {
+        ArmyComposition previousComposition = armyComposition;
+        try
+        {
+            armyComposition = composition;
+            ClassPreset[] presets = new ClassPreset[4];
+            for (int roleNumber = 1; roleNumber <= presets.Length; roleNumber++)
+            {
+                using (LoneWolf.PreviewArmyPlayer(roleNumber))
+                    presets[roleNumber - 1] = GetClassPreset();
+            }
+
+            return presets;
+        }
+        finally
+        {
+            armyComposition = previousComposition;
+        }
     }
 
     private ClassPreset GetClassPreset()
@@ -1154,7 +1213,7 @@ public class UltraDarkon_LW
 
     private void StopArmy()
     {
-        if (LoneWolf.IsArmyPlayer(1))
+        if (LoneWolf.IsArmyAccount(1))
         {
             Bot.Sleep(2000);
 
@@ -1162,9 +1221,9 @@ public class UltraDarkon_LW
                 return;
 
             if (LoneWolf.StopArmySync("COMPLETE"))
-                Core.Logger($"{LogPrefix} playerOne published COMPLETE.");
+                Core.Logger($"{LogPrefix} Army coordinator published COMPLETE.");
             else
-                Core.Logger($"{LogPrefix} playerOne could not publish COMPLETE.");
+                Core.Logger($"{LogPrefix} Army coordinator could not publish COMPLETE.");
 
             return;
         }

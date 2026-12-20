@@ -49,6 +49,7 @@ public class CLWTestArmy7
             "Private room number from 1001 through 99999.",
             0
         ),
+        CoreBots.Instance.SkipOptions,
     };
 
     public void ScriptMain(IScriptInterface Bot)
