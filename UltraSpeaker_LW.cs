@@ -431,7 +431,8 @@ public class UltraSpeaker_LW
                 "ct",
                 new[] { TruthMessage, ListenMessage },
                 pauseSkillChoice: ListenMessage,
-                pauseEveryChoice: true
+                pauseEveryChoice: true,
+                queueMatches: true
             )
         )
         {

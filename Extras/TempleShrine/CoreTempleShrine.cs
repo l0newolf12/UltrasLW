@@ -121,7 +121,7 @@ public class CoreTempleShrine
             !LoneWolf.IsArmyPlayer(1) && !IsExactParty();
         if (
             listensForInvites
-            && !LoneWolf.StartPacketDetector("pi", "\"cmd\":\"pi\"")
+            && !LoneWolf.StartPacketDetector("pi", "\"cmd\":\"pi\"", queueMatches: true)
         )
             return false;
 

@@ -191,13 +191,14 @@ public class CoreLoneWolf
     private bool cssGunslingerWaitingForStance;
     private bool cssGunslingerFiring;
     private bool cssGunslingerNeedsRegeneration;
-    private volatile bool packetDetectorRunning;
+    private readonly object packetDetectorLock = new();
+    private FlashCallHandler? packetDetectorHandler;
+    private long packetDetectorRunId;
     private string[] packetCommands = Array.Empty<string>();
     private string packetSelectedCommand = string.Empty;
     private string[] packetTexts = Array.Empty<string>();
-    private string packetSelectedPacket = string.Empty;
+    private Queue<string>? packetMatches;
     private bool packetChoiceMode;
-    private string packetSelectedChoice = string.Empty;
     private string packetSkillPauseChoice = string.Empty;
     private bool packetPauseEveryChoice;
     private int packetDetectionCount;
@@ -1060,6 +1061,7 @@ public class CoreLoneWolf
                             }
                         }
 
+                        Bot.Options.AggroMonsters = false;
                         // Call the movement bridge without the map wrapper's configurable action delay.
                         Bot.Flash.Call("jumpCorrectRoom", cell, pad, false, false);
                         Bot.Sleep(2_000);
@@ -1409,6 +1411,14 @@ public class CoreLoneWolf
     public bool StartPacketDetector(string command, string text)
         => StartPacketDetector(new[] { command }, new[] { text });
 
+    public bool StartPacketDetector(string command, string text, bool queueMatches)
+        => StartPacketDetector(
+            new[] { command },
+            new[] { text },
+            choiceMode: false,
+            queueMatches: queueMatches
+        );
+
     public bool StartPacketDetector(string[] commands, string text)
         => StartPacketDetector(commands, new[] { text });
 
@@ -1423,12 +1433,27 @@ public class CoreLoneWolf
         string[] choices,
         string pauseSkillChoice = "",
         bool pauseEveryChoice = false
+    ) => StartPacketChoiceDetector(
+        command,
+        choices,
+        pauseSkillChoice,
+        pauseEveryChoice,
+        queueMatches: false
+    );
+
+    public bool StartPacketChoiceDetector(
+        string command,
+        string[] choices,
+        string pauseSkillChoice,
+        bool pauseEveryChoice,
+        bool queueMatches
     ) => StartPacketDetector(
         new[] { command },
         choices,
         choiceMode: true,
         pauseSkillChoice: pauseSkillChoice,
-        pauseEveryChoice: pauseEveryChoice
+        pauseEveryChoice: pauseEveryChoice,
+        queueMatches: queueMatches
     );
 
     private bool StartPacketDetector(
@@ -1436,82 +1461,100 @@ public class CoreLoneWolf
         string[] texts,
         bool choiceMode,
         string pauseSkillChoice = "",
-        bool pauseEveryChoice = false
+        bool pauseEveryChoice = false,
+        bool queueMatches = false
     )
     {
-        StopPacketDetector();
-
-        string[] validCommands = commands?
-            .Where(command => !string.IsNullOrWhiteSpace(command))
-            .Select(command => command.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToArray() ?? Array.Empty<string>();
-
-        string[] validTexts = texts?
-            .Where(text => !string.IsNullOrWhiteSpace(text))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray() ?? Array.Empty<string>();
-
-        if (validCommands.Length == 0 || validTexts.Length == 0)
+        lock (packetDetectorLock)
         {
-            Core.Logger(
-                "Packet detector command and text are required.",
-                "CoreLoneWolf"
-            );
-            return false;
+            StopPacketDetector();
+
+            string[] validCommands = commands?
+                .Where(command => !string.IsNullOrWhiteSpace(command))
+                .Select(command => command.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray() ?? Array.Empty<string>();
+
+            string[] validTexts = texts?
+                .Where(text => !string.IsNullOrWhiteSpace(text))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray() ?? Array.Empty<string>();
+
+            if (validCommands.Length == 0 || validTexts.Length == 0)
+            {
+                Core.Logger(
+                    "Packet detector command and text are required.",
+                    "CoreLoneWolf"
+                );
+                return false;
+            }
+
+            packetCommands = validCommands;
+            packetTexts = validTexts;
+            packetMatches = queueMatches ? new Queue<string>() : null;
+            packetChoiceMode = choiceMode;
+            packetSkillPauseChoice = choiceMode
+                && validTexts.Contains(pauseSkillChoice, StringComparer.Ordinal)
+                    ? pauseSkillChoice
+                    : string.Empty;
+            packetPauseEveryChoice = choiceMode && pauseEveryChoice;
+
+            long runId = ++packetDetectorRunId;
+            packetDetectorHandler = (function, args) => PacketDetectorFlashCall(runId, function, args);
+            Bot.Flash.FlashCall += packetDetectorHandler;
+            Bot.Events.ScriptStopping += OnPacketDetectorStopping;
+            return true;
         }
-
-        packetCommands = validCommands;
-        packetSelectedCommand = string.Empty;
-        packetTexts = validTexts;
-        Volatile.Write(ref packetSelectedPacket, string.Empty);
-        packetChoiceMode = choiceMode;
-        packetSelectedChoice = string.Empty;
-        packetSkillPauseChoice = choiceMode
-            && validTexts.Contains(pauseSkillChoice, StringComparer.Ordinal)
-                ? pauseSkillChoice
-                : string.Empty;
-        packetPauseEveryChoice = choiceMode && pauseEveryChoice;
-        Interlocked.Exchange(ref packetDetectionCount, 0);
-        packetDetectorRunning = true;
-
-        Bot.Flash.FlashCall += PacketDetectorFlashCall;
-        Bot.Events.ScriptStopping -= OnPacketDetectorStopping;
-        Bot.Events.ScriptStopping += OnPacketDetectorStopping;
-        return true;
     }
 
-    public bool HasPacketDetection(int detectionNumber) =>
-        packetDetectorRunning
-        && detectionNumber > 0
-        && Volatile.Read(ref packetDetectionCount) >= detectionNumber;
+    public bool HasPacketDetection(int detectionNumber)
+    {
+        lock (packetDetectorLock)
+            return detectionNumber > 0 && packetDetectionCount >= detectionNumber;
+    }
 
-    public string GetPacketDetectorCommand() =>
-        Volatile.Read(ref packetSelectedCommand);
+    public string GetPacketDetectorCommand()
+    {
+        lock (packetDetectorLock)
+            return packetSelectedCommand;
+    }
 
     public string GetPacketDetectorPacket() =>
-        Volatile.Read(ref packetSelectedPacket);
+        ReadPacketDetectorMatch(choiceMode: false);
 
     public string GetPacketDetectorChoice() =>
-        packetChoiceMode
-            ? Volatile.Read(ref packetSelectedChoice)
-            : string.Empty;
+        ReadPacketDetectorMatch(choiceMode: true);
+
+    private string ReadPacketDetectorMatch(bool choiceMode)
+    {
+        lock (packetDetectorLock)
+        {
+            return packetChoiceMode == choiceMode
+                && packetMatches != null
+                && packetMatches.TryDequeue(out string? match)
+                ? match
+                : string.Empty;
+        }
+    }
 
     public void StopPacketDetector()
     {
-        packetDetectorRunning = false;
-        Bot.Flash.FlashCall -= PacketDetectorFlashCall;
-        Bot.Events.ScriptStopping -= OnPacketDetectorStopping;
-        packetCommands = Array.Empty<string>();
-        packetSelectedCommand = string.Empty;
-        packetTexts = Array.Empty<string>();
-        Volatile.Write(ref packetSelectedPacket, string.Empty);
-        packetChoiceMode = false;
-        packetSelectedChoice = string.Empty;
-        packetSkillPauseChoice = string.Empty;
-        packetPauseEveryChoice = false;
-        Volatile.Write(ref skillEnginePaused, 0);
-        Interlocked.Exchange(ref packetDetectionCount, 0);
+        lock (packetDetectorLock)
+        {
+            if (packetDetectorHandler != null)
+                Bot.Flash.FlashCall -= packetDetectorHandler;
+            packetDetectorHandler = null;
+            Bot.Events.ScriptStopping -= OnPacketDetectorStopping;
+            packetCommands = Array.Empty<string>();
+            packetSelectedCommand = string.Empty;
+            packetTexts = Array.Empty<string>();
+            packetMatches = null;
+            packetChoiceMode = false;
+            packetSkillPauseChoice = string.Empty;
+            packetPauseEveryChoice = false;
+            Volatile.Write(ref skillEnginePaused, 0);
+            packetDetectionCount = 0;
+        }
     }
 
     public void ResumeSkillEngine()
@@ -1937,93 +1980,70 @@ public class CoreLoneWolf
 
     #endregion
 
-    private void PacketDetectorFlashCall(string function, object[] args)
+    private void PacketDetectorFlashCall(long runId, string function, object[] args)
     {
         if (
-            !packetDetectorRunning
-            || !string.Equals(function, "pext", StringComparison.Ordinal)
+            !string.Equals(function, "pext", StringComparison.Ordinal)
             || args.Length == 0
             || args[0] is not string packet
         )
             return;
 
-        string[] texts = packetTexts;
-        bool choiceMode = packetChoiceMode;
-        string selectedChoice = string.Empty;
-
-        if (texts.Length == 0)
-            return;
-
-        if (choiceMode)
+        lock (packetDetectorLock)
         {
-            foreach (string text in texts)
-            {
-                if (!packet.Contains(text, StringComparison.Ordinal))
-                    continue;
-
-                selectedChoice = text;
-                break;
-            }
-
-            if (selectedChoice.Length == 0)
+            if (packetDetectorHandler == null || packetDetectorRunId != runId)
                 return;
-        }
-        else if (
-            texts.Any(text =>
-                !packet.Contains(text, StringComparison.Ordinal)
-            )
-        )
-            return;
 
-        if (!packetDetectorRunning)
-            return;
-
-        string selectedCommand = Volatile.Read(ref packetSelectedCommand);
-        if (selectedCommand.Length == 0)
-        {
-            foreach (string command in packetCommands)
+            string selectedChoice = string.Empty;
+            if (packetChoiceMode)
             {
-                string commandMarker = $"\"cmd\":\"{command}\"";
-                if (!packet.Contains(commandMarker, StringComparison.Ordinal))
-                    continue;
+                foreach (string text in packetTexts)
+                {
+                    if (!packet.Contains(text, StringComparison.Ordinal))
+                        continue;
 
-                Interlocked.CompareExchange(
-                    ref packetSelectedCommand,
-                    command,
-                    string.Empty
-                );
-                selectedCommand = Volatile.Read(ref packetSelectedCommand);
-                break;
+                    selectedChoice = text;
+                    break;
+                }
+
+                if (selectedChoice.Length == 0)
+                    return;
             }
-        }
+            else if (packetTexts.Any(text => !packet.Contains(text, StringComparison.Ordinal)))
+                return;
 
-        if (
-            selectedCommand.Length == 0
-            || !packet.Contains(
-                $"\"cmd\":\"{selectedCommand}\"",
-                StringComparison.Ordinal
-            )
-            || !packetDetectorRunning
-        )
-            return;
+            if (packetSelectedCommand.Length == 0)
+            {
+                foreach (string command in packetCommands)
+                {
+                    string commandMarker = $"\"cmd\":\"{command}\"";
+                    if (!packet.Contains(commandMarker, StringComparison.Ordinal))
+                        continue;
 
-        if (choiceMode)
-        {
+                    packetSelectedCommand = command;
+                    break;
+                }
+            }
+
             if (
-                packetPauseEveryChoice
-                || string.Equals(
-                    selectedChoice,
-                    Volatile.Read(ref packetSkillPauseChoice),
+                packetSelectedCommand.Length == 0
+                || !packet.Contains(
+                    $"\"cmd\":\"{packetSelectedCommand}\"",
                     StringComparison.Ordinal
                 )
             )
+                return;
+
+            if (
+                packetChoiceMode
+                && (packetPauseEveryChoice
+                    || string.Equals(selectedChoice, packetSkillPauseChoice, StringComparison.Ordinal))
+            )
                 Volatile.Write(ref skillEnginePaused, 1);
 
-            Volatile.Write(ref packetSelectedChoice, selectedChoice);
+            packetMatches?.Enqueue(packetChoiceMode ? selectedChoice : packet);
+            packetDetectionCount++;
         }
-
-        Volatile.Write(ref packetSelectedPacket, packet);
-        Interlocked.Increment(ref packetDetectionCount);
     }
 
     private void SkillEngineLoop()
