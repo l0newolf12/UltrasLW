@@ -19,6 +19,7 @@ public class ArmyAzalith_LW
     {
         Default,
         Pay2Win,
+        Pay2Win2,
     }
 
     private IScriptInterface Bot => IScriptInterface.Instance;
@@ -74,7 +75,7 @@ public class ArmyAzalith_LW
         new Option<ArmyComposition>(
             "ArmyComposition",
             "Army Composition",
-            "Default: IC / SC / AP / LOO / Shaman / VDK / Bard\nPay2Win: SSOT / SC / LR / LOO / Bard / VDK / AP",
+            "Default: IC / SC / AP / LOO / Shaman / VDK / Bard\nPay2Win: SSOT / SC / LR / LOO / Bard / VDK / AP\nPay2Win2: SSOT / SC / LR / LOO / Arachnomancer / VDK / AP",
             ArmyComposition.Default
         ),
         new Option<int>(
@@ -349,7 +350,7 @@ public class ArmyAzalith_LW
 
     private ClassPreset GetClassPreset()
     {
-        if (armyComposition == ArmyComposition.Pay2Win)
+        if (armyComposition is ArmyComposition.Pay2Win or ArmyComposition.Pay2Win2)
         {
             if (LoneWolf.IsArmyPlayer(1))
                 return LoneWolf.SSOT();
@@ -364,7 +365,9 @@ public class ArmyAzalith_LW
                 return LoneWolf.LordOfOrder();
 
             if (LoneWolf.IsArmyPlayer(5))
-                return LoneWolf.Bard();
+                return armyComposition == ArmyComposition.Pay2Win2
+                    ? LoneWolf.Arachnomancer()
+                    : LoneWolf.Bard();
 
             if (LoneWolf.IsArmyPlayer(6))
                 return LoneWolf.VerusDoomKnight();
